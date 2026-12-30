@@ -60,7 +60,7 @@
 //!
 //! ## Supported Versions
 //!
-//! Currently supports MF4 versions 4.0, 4.1, and 4.2. The architecture is designed
+//! Currently supports MF4 versions 4.0, 4.1, 4.2, and 4.3. The architecture is designed
 //! to easily add support for future versions.
 //!
 //! ## Design

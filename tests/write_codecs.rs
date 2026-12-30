@@ -2,8 +2,9 @@
 
 use falcon_mdf::blocks::data_block::{CompressionType, DzBlock, HlBlock};
 use falcon_mdf::blocks::ParseBlock;
+use falcon_mdf::parser::Mf4Version;
 use falcon_mdf::write::transpose;
-use falcon_mdf::{Mf4File, Mf4Writer, SignalValues, WriteCodec};
+use falcon_mdf::{Mf4Error, Mf4File, Mf4Writer, SignalValues, WriteCodec};
 
 #[test]
 fn transpose_then_un_transpose_is_identity_on_non_multiple_lengths() {
@@ -238,6 +239,76 @@ fn write_codec_transposed_zstd_roundtrip() {
 /// `##DZ` payload to the reference libzstd — through Python's standard
 /// library `compression.zstd`, 3.14 and later — and compares what comes out
 /// with record bytes built here from the layout, not by any writer or reader.
+/// Writes a compressed file and stamps its identification block with another
+/// format version: the text at bytes 8..16 and the number at bytes 28..30.
+fn file_stamped_with_version(
+    codec: WriteCodec,
+    text: &[u8; 8],
+    number: u16,
+) -> (Vec<u8>, Vec<f64>) {
+    let mut writer = Mf4Writer::with_start_time_ns(1_700_000_000_000_000_000);
+    writer.set_compression(true);
+    writer.set_codec(codec);
+
+    let times: Vec<f64> = (0..40).map(|i| i as f64 * 0.1).collect();
+    let speeds: Vec<f64> = (0..40).map(|i| 800.0 + i as f64 * 12.5).collect();
+    let group = writer.add_group(&times).unwrap();
+    group.add_channel("EngineSpeed", "rpm", &speeds).unwrap();
+
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    writer.write_to_file(temp.path()).unwrap();
+    let mut bytes = std::fs::read(temp.path()).unwrap();
+    bytes[8..16].copy_from_slice(text);
+    bytes[28..30].copy_from_slice(&number.to_le_bytes());
+    (bytes, speeds)
+}
+
+fn assert_a_4_30_file_opens_and_reads(codec: WriteCodec) {
+    let (bytes, speeds) = file_stamped_with_version(codec, b"4.30    ", 430);
+    assert!(
+        bytes.windows(4).any(|w| w == b"##DZ"),
+        "the file must hold its records in a ##DZ block"
+    );
+
+    let file = Mf4File::from_bytes(bytes).expect("a 4.30 file must open");
+    assert_eq!(file.version(), Mf4Version::V4_3 { raw: 430 });
+    assert_eq!(file.version().to_string(), "4.30");
+
+    let channel = file
+        .find_channel("EngineSpeed")
+        .expect("EngineSpeed must be present");
+    let read = file.signal(channel).unwrap().values_f64().unwrap();
+    assert_eq!(read, speeds, "every sample of the 4.30 file must read back");
+}
+
+#[cfg(feature = "zstd")]
+#[test]
+fn a_4_30_file_with_zstd_records_opens_and_reads() {
+    assert_a_4_30_file_opens_and_reads(WriteCodec::Zstd);
+}
+
+#[cfg(feature = "lz4")]
+#[test]
+fn a_4_30_file_with_lz4_records_opens_and_reads() {
+    assert_a_4_30_file_opens_and_reads(WriteCodec::TransposedLz4);
+}
+
+#[test]
+fn a_file_of_a_version_after_4_3_is_still_refused() {
+    let (bytes, _) = file_stamped_with_version(WriteCodec::Deflate, b"4.40    ", 440);
+    let error = Mf4File::from_bytes(bytes).expect_err("a 4.40 file must be refused");
+    assert!(
+        matches!(
+            error,
+            Mf4Error::UnsupportedVersion {
+                major: 4,
+                minor: 40
+            }
+        ),
+        "unexpected error: {error}"
+    );
+}
+
 #[cfg(feature = "zstd")]
 #[test]
 fn zstd_payload_decompresses_with_reference_libzstd_to_the_expected_records() {
